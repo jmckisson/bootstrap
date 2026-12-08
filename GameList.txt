@@ -39,10 +39,12 @@ Pku XKX MUD
 Realm of Magic
 Realms of Despair
 Reinos de Leyenda
+RetroMUD
 Rites of Passage MUD
 Slothmud
 Starmourn
 StickMUD
+Times of Chaos
 WoTMUD
 ZombieMUD
 mg.mud.de
