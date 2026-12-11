@@ -2,9 +2,44 @@
 
 set -e
 
+# Run a command up to 3 times, waiting a little longer after each failure, for
+# steps that a busy runner or Apple's servers can make fail now and then
+retry () {
+  local attempt
+  for attempt in 1 2 3; do
+    if "$@"; then
+      return 0
+    fi
+    echo "Attempt ${attempt} of 3 failed: $*"
+    if [ "$attempt" -lt 3 ]; then
+      sleep $((attempt * 10))
+    fi
+  done
+  return 1
+}
+
+# appdmg makes the .dmg in a temporary image it mounts at
+# /Volumes/MudletInstaller. Something on the runner, such as Spotlight, can
+# hold the volume open as appdmg unmounts it; appdmg tries again, but gives up
+# if the volume has gone by then. So each try starts from a clean state, with
+# no volume left mounted and no .dmg left from the try before.
+make_dmg () {
+  local spec="$1"
+  local target="$2"
+  local volume
+  for volume in /Volumes/MudletInstaller*; do
+    if [ -d "$volume" ]; then
+      hdiutil detach -force "$volume" || true
+    fi
+  done
+  rm -f "$target"
+  appdmg "$spec" "$target"
+}
+
 sign_and_notarize () {
   local appBundle="$1"
-  codesign --deep -o runtime -s "$IDENTITY" "${appBundle}"
+  # codesign asks Apple's timestamp service, which is sometimes unavailable
+  retry codesign --deep --force -o runtime -s "$IDENTITY" "${appBundle}"
   echo "Signed final .dmg"
 
   for i in {1..3}; do
@@ -99,6 +134,9 @@ echo "macdeployqtfix downloaded to $(pwd)"
 
 npm install -g appdmg
 
+# Spotlight indexing the images appdmg mounts can keep them from unmounting
+sudo mdutil -a -i off || true
+
 mkdir -p "${GITHUB_WORKSPACE}/upload/"
 
 # Check if this is a tagged release
@@ -155,7 +193,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   # Sign the app bundle if signing is configured
   if [ -n "$IDENTITY" ] && security find-identity | grep -q "$IDENTITY"; then
     echo "Signing app bundle: ${app}"
-    codesign --deep --force -o runtime --sign "$IDENTITY" "${app}"
+    retry codesign --deep --force -o runtime --sign "$IDENTITY" "${app}"
     echo "Successfully signed app bundle"
   fi
 
@@ -182,7 +220,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 
   echo "Creating appdmg..."
   # Last: build *.dmg file
-  appdmg "${BUILD_DIR}/mudletinstaller-appdmg.json" "${HOME}/Desktop/$(basename "${app%.*}").dmg"
+  retry make_dmg "${BUILD_DIR}/mudletinstaller-appdmg.json" "${HOME}/Desktop/$(basename "${app%.*}").dmg"
 
   if [ -n "$MACOS_SIGNING_PASS" ]; then
       sign_and_notarize "${HOME}/Desktop/${appBaseName}.dmg"
