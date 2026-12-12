@@ -3,26 +3,33 @@
 set -e
 
 # Run a command up to 3 times, waiting a little longer after each failure, for
-# steps that a busy runner or Apple's servers can make fail now and then
+# steps that a busy runner or Apple's servers can make fail now and then. A
+# failed try shows as a warning in the run's summary. Only the command's name
+# is shown, as its arguments can hold a password.
 retry () {
   local attempt
+  local status
   for attempt in 1 2 3; do
     if "$@"; then
       return 0
+    else
+      status=$?
     fi
-    echo "Attempt ${attempt} of 3 failed: $*"
+    echo "::warning::$1 failed with exit code ${status} (attempt ${attempt} of 3)"
     if [ "$attempt" -lt 3 ]; then
       sleep $((attempt * 10))
     fi
   done
-  return 1
+  return "$status"
 }
 
 # appdmg makes the .dmg in a temporary image it mounts at
-# /Volumes/MudletInstaller. Something on the runner, such as Spotlight, can
-# hold the volume open as appdmg unmounts it; appdmg tries again, but gives up
-# if the volume has gone by then. So each try starts from a clean state, with
-# no volume left mounted and no .dmg left from the try before.
+# /Volumes/MudletInstaller. That volume is sometimes still busy when appdmg
+# unmounts it; appdmg waits and tries again, but fails if the volume has gone
+# by then, and cleans up after itself. Running it again is what gets past
+# that. Before each run, unmount a volume and remove a .dmg that an earlier
+# run may have left, if it gave up while the volume stayed busy or was killed,
+# as appdmg won't write over an existing .dmg.
 make_dmg () {
   local spec="$1"
   local target="$2"
@@ -33,21 +40,19 @@ make_dmg () {
     fi
   done
   rm -f "$target"
-  appdmg "$spec" "$target"
+  # set -e doesn't apply in here, as retry runs this in an if
+  appdmg "$spec" "$target" || return
 }
 
 sign_and_notarize () {
   local appBundle="$1"
   # codesign asks Apple's timestamp service, which is sometimes unavailable
-  retry codesign --deep --force -o runtime -s "$IDENTITY" "${appBundle}"
+  retry codesign --force -o runtime -s "$IDENTITY" "${appBundle}"
   echo "Signed final .dmg"
 
-  for i in {1..3}; do
-    echo "Trying to notarize (attempt ${i})"
-    if xcrun notarytool submit "${appBundle}" --apple-id "$APPLE_USERNAME" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait; then
-      break
-    fi
-  done
+  # fails the job if it can't be notarized, rather than shipping it unnotarized
+  echo "Notarizing final .dmg"
+  retry xcrun notarytool submit "${appBundle}" --apple-id "$APPLE_USERNAME" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
 }
 
 sign_app_bundle () {
@@ -133,9 +138,6 @@ fi
 echo "macdeployqtfix downloaded to $(pwd)"
 
 npm install -g appdmg
-
-# Spotlight indexing the images appdmg mounts can keep them from unmounting
-sudo mdutil -a -i off || true
 
 mkdir -p "${GITHUB_WORKSPACE}/upload/"
 
