@@ -40,6 +40,21 @@ make_dmg () {
     fi
   done
   rm -f "$target"
+
+  # TEST ONLY, not for merging: fail the first game's first try as a killed
+  # appdmg would, leaving its volume mounted and a .dmg behind, so the retry
+  # has to clean both up before appdmg can succeed
+  local marker="${RUNNER_TEMP:-/tmp}/forced-dmg-failure-done"
+  if [ ! -e "$marker" ]; then
+    touch "$marker"
+    echo "TEST: forcing this try to fail"
+    hdiutil create -size 1m -fs HFS+ -volname MudletInstaller "${RUNNER_TEMP:-/tmp}/forced-failure.dmg"
+    hdiutil attach "${RUNNER_TEMP:-/tmp}/forced-failure.dmg" -nobrowse
+    ls -d /Volumes/MudletInstaller*
+    touch "$target"
+    return 1
+  fi
+
   # set -e doesn't apply in here, as retry runs this in an if
   appdmg "$spec" "$target" || return
 }
